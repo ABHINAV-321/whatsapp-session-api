@@ -1,9 +1,25 @@
-node_modules/
-.env
-.env.*
-!.env.example
-*.log
-npm-debug.log*
-pino-*.log
-.DS_Store
-coverage/
+## OS
+/.DS_Store
+/Thumbs.db
+
+### Language/Java
+/.gradle
+/build/
+
+### Language/Kotlin
+/local.properties
+/.idea/
+/*.iml
+
+### Specific to this project
+/gradle-8.4-all.zip
+
+### Debug/Release APKs
+/app/build/outputs/
+
+### Local configuration
+/local/
+
+### PowerShell/Temporary
+/*.ps1
+/*.psmw
