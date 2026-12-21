@@ -11,6 +11,9 @@
 /.idea/
 /*.iml
 
+### Node.js
+/node_modules/
+
 ### Specific to this project
 /gradle-8.4-all.zip
 
