@@ -1,0 +1,21 @@
+# Alternative to Caddy: Cloudflare Tunnel (no inbound ports required).
+#
+# 1. cloudflared tunnel login
+# 2. cloudflared tunnel create whatsapp-api
+# 3. Copy this file to /etc/cloudflared/config.yml and set tunnel/uuid below.
+# 4. cloudflared tunnel route dns whatsapp-api api.bdap.surf
+# 5. sudo cloudflared service install && sudo systemctl enable --now cloudflared
+
+tunnel: REPLACE_WITH_TUNNEL_ID
+credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_ID.json
+
+# Keep the VM's public IP hidden; only Cloudflare reaches the origin.
+ingress:
+  - hostname: api.bdap.surf
+    service: http://127.0.0.1:3000
+    originRequest:
+      httpHostHeader: api.bdap.surf
+  - service: http_status:404
+
+# Optional metrics endpoint for local debugging only.
+metrics: 127.0.0.1:2001

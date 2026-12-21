@@ -1,0 +1,32 @@
+# /etc/caddy/Caddyfile
+# Caddy obtains and renews the Let's Encrypt certificate automatically.
+# Port 80 must be reachable for the HTTP-01 challenge (and 443 for renewal).
+
+api.bdap.surf {
+	encode zstd gzip
+
+	# Do not leak the upstream stack or allow framing.
+	header {
+		-Server
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# Caddy already adds HSTS for HTTPS sites; this makes it explicit.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
+	# CORS is intentionally NOT set here. The app handles an explicit allowlist.
+	reverse_proxy 127.0.0.1:3000 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output file /var/log/caddy/api.bdap.surf.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+	}
+}
