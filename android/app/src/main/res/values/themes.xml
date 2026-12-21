@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.MaterialComponents.DayNoActionBar">
+        <!-- Primary brand color. -->
+        <item name="colorPrimary">#2A1F4E</item>
+        <item name="colorPrimaryVariant">#2A1F4E</item>
+        <item name="colorOnPrimary">#FFF8EC</item>
+        <!-- Secondary brand color. -->
+        <item name="colorSecondary">#FF4F7B</item>
+        <item name="colorSecondaryVariant">#FF4F7B</item>
+        <item name="colorOnSecondary">#FFFFFF</item>
+        <!-- Background color. -->
+        <item name="android:colorBackground">#FFF8EC</item>
+        <!-- Status bar color. -->
+        <item name="android:statusBarColor">#2A1F4E</item>
+    </style>
+
+    <style name="Widget.App.Button.Primary" parent="Widget.MaterialComponents.Button">
+        <item name="androidbackgroundTint">#2A1F4E</item>
+        <item name="androidtextColor">#FFF8EC</item>
+        <item name="androidminHeight">48dp</item>
+        <item name="androidmaxHeight">48dp</item>
+        <item name="androidcornerRadius">24dp</item>
+        <item name="androidbottomEdgeColor">#FF4F7B</item>
+        <item name="androidbottomEdgeWidth">2dp</item>
+    </style>
+
+    <style name="Widget.App.Button.Secondary" parent="Widget.MaterialComponents.Button">
+        <item name="androidbackgroundTint">#FF4F7B</item>
+        <item name="androidtextColor">#2A1F4E</item>
+        <item name="androidminHeight">48dp</item>
+        <item name="androidmaxHeight">48dp</item>
+        <item name="androidcornerRadius">24dp</item>
+    </style>

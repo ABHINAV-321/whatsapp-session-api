@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:name="ic_foreground"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FF4F7B"
+        android:pathData="M54 4.5C27.2 4.5 4.5 27.2 4.5 54s22.7 49 54 49 54-22.7 54-49S80.8 4.5 54 4.5ZM54 61c-8.3 0-15-6.7-15-15s6.7-15 15-15 15 6.7 15 15Zm0-8C39 53 32 46.3 32 39S39 26 54 26s22 7.3 22 22S62.3 53 54 53Zm0-14C43.7 39 37 45.7 37 51S43.7 55 54 55s17 6 17-14ZM54 75c-5.5 0-10-4.5-10-10s4.5-10 10-10 10 4.5 10 10Zm0-16c-5.5 0-10-4.5-10-10s4.5-10 10-10 10 4.5 10 10Z"/>
+</vector>

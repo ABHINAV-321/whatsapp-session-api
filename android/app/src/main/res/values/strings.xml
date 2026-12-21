@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WA Session Server</string>
+    <string name="supabase_url">Supabase URL</string>
+    <string name="supabase_anon">Supabase Anon Key</string>
+    <string name="et_email">Email</string>
+    <string name="et_password">Password</string>
+    <string name="btn_login">Login</string>
+    <string name="btn_start">Start Bridge</string>
+    <string name="btn_stop">Stop Bridge</string>
+    <string name="btn_logout">Logout WhatsApp</string>
+    <string name="cb_start_on_boot">Start on boot</string>
+    <string name="title_activity_main">WhatsApp Bridge</string>
+    <string name="no_permissions">Critical permissions denied</string>
+    <string name="toast_login_success">Login successful</string>
+    <string name="toast_node_started">Node process started</string>
+    <string name="toast_node_error">Node process error</string>
+    <string name="qr_scan_instruction">Scan QR code with WhatsApp → Linked devices</string>
+    <string name="log_label">Log:</string>
+</resources>
