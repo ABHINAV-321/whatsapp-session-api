@@ -24,6 +24,8 @@ android {
         }
         buildConfigField("String", "SUPABASE_URL", quoted(envOrEmpty("SUPABASE_URL")))
         buildConfigField("String", "SUPABASE_ANON_KEY", quoted(envOrEmpty("SUPABASE_ANON_KEY")))
+        buildConfigField("String", "TURNSTILE_SITE_KEY", quoted(envOrEmpty("TURNSTILE_SITE_KEY")))
+        buildConfigField("String", "TURNSTILE_HOSTNAME", quoted(envOrEmpty("TURNSTILE_HOSTNAME")))
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"

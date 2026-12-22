@@ -30,14 +30,102 @@ The original server API (Fastify + Baileys, for developers) still lives in
 - **Foreground service** in the `:node` process owns the Node lifecycle;
   watchdog restarts it, boot receiver re-starts on reboot (if enabled).
 
-## Supabase setup
+## Supabase setup — use a separate project
 
-Run [`sql/supabase_setup.sql`](sql/supabase_setup.sql) in the Supabase SQL
-editor (idempotent). It creates `scheduled_messages` with RLS (owner-only
-select/insert/update-cancel/delete), `claim_due_messages` and
-`recover_stuck_messages` RPCs (owner-filtered, `FOR UPDATE SKIP LOCKED`),
-and enables Realtime. The phone signs in with email/password using the
-**anon key only** — never ship the service-role key.
+**Recommended: create a separate free Supabase project just for WA Bridge**
+(not your main app's project, e.g. not bdap's). Reasons:
+
+- **Resources are per project**: database size, egress, Realtime
+  connections/messages, Auth users/MAU and email limits are shared by
+  everything in one project. A queue polling every 30 s + Realtime +
+  message history in the same project eats the same free-tier budget as
+  your real app, and hitting a limit can pause/throttle both. A separate
+  project gets its own free budget, so the bridge cannot starve the app
+  (or vice versa). You do not "lose" data by sharing, but you do share
+  every limit, and a runaway queue/spam signups can hurt the main app.
+- **Security blast radius**: the phone holds a user session for this
+  project. If the phone/session leaks, only the queue is exposed — not
+  your app's users/tables. CAPTCHA, password policy and email settings
+  can also differ per project.
+- Free tier allows multiple projects per organisation (paused-project
+  limits apply); keep the bridge project active with the phone polling.
+
+Steps:
+
+1. Supabase dashboard -> New project (e.g. `wa-bridge`).
+2. SQL editor -> run [`sql/supabase_setup.sql`](sql/supabase_setup.sql)
+   (idempotent). It creates `scheduled_messages` with RLS (owner-only
+   select/insert/update-cancel/delete), `claim_due_messages` and
+   `recover_stuck_messages` RPCs (owner-filtered, `FOR UPDATE SKIP LOCKED`),
+   and enables Realtime.
+3. Authentication -> create your user (or use **Create account** in the
+   app), and copy Project URL + **anon public key** (Settings -> API).
+   The phone signs in with email/password using the **anon key only** —
+   never ship the service-role key.
+
+## Turnstile CAPTCHA (if Supabase says "disallowed without captcha")
+
+If Auth CAPTCHA protection is enabled, password sign-in/sign-up without a
+token fails with `captcha protection: request disallowed`. The app now
+renders a Cloudflare Turnstile widget on the login screen and sends the
+token as `gotrue_meta_security.captcha_token`. Session **refresh does not
+need CAPTCHA** (GoTrue exempts `grant_type=refresh_token`), so the worker
+keeps running unattended after one successful sign-in.
+
+Setup:
+
+1. Cloudflare dashboard -> **Turnstile -> Add widget**. Mode: Managed.
+   Hostname: add the hostname you will enter in the app (default
+   `bdap.surf`). The app does **not** load that website — it only uses
+   `https://<hostname>/` as the WebView origin, and Turnstile checks the
+   widget is allowed on that hostname (error `110200` = hostname missing).
+   Use a domain you own; adding a root domain also covers subdomains.
+2. Copy the **Site Key** (public) into the app login field
+   "Turnstile site key" (or bake it in with the `TURNSTILE_SITE_KEY` /
+   `TURNSTILE_HOSTNAME` build env / Actions secrets). Never put the
+   secret key in the app or repo.
+3. Supabase dashboard -> Authentication -> **Bot and Abuse Protection**
+   -> Enable CAPTCHA protection -> provider **Cloudflare Turnstile** ->
+   paste the widget **Secret Key** (must be the same widget as the site
+   key) -> Save.
+4. In the app: enter URL, anon key, site key, hostname, email, password;
+   tap **Load / refresh CAPTCHA**, complete it ("CAPTCHA ready"), then
+   **Sign in** (or **Create account**). Tokens are single-use and expire
+   in ~5 minutes; the widget resets after every attempt.
+
+## Pushing scheduled messages
+
+A scheduled message is one row in `scheduled_messages` owned by the
+signed-in user. `to_number` = country code + digits (e.g. `919876543210`),
+`send_at` = when to send (default now), `status` starts `pending`. The
+phone claims due rows every 30 s / on Realtime insert and sends them
+paced. Ways to add rows:
+
+1. **In the app**: Queue tab -> add message (number, text, date/time).
+2. **Supabase dashboard**: Table editor -> `scheduled_messages` -> Insert
+   row; set `owner_id` to your Auth user id (Authentication -> Users),
+   `to_number`, `body`, `send_at`.
+3. **SQL editor**:
+   ```sql
+   insert into public.scheduled_messages (owner_id, to_number, body, send_at)
+   values ('<your-auth-user-uuid>', '919876543210', 'Hello!',
+           now() + interval '10 minutes');
+   ```
+4. **API from your own backend/script** (user JWT, so RLS applies; get a
+   JWT by signing in via Auth — note CAPTCHA applies to password sign-in,
+   so reuse/refresh a session, or insert from a trusted server with the
+   service-role key kept server-side only):
+   ```sh
+   curl -X POST "$SUPABASE_URL/rest/v1/scheduled_messages" \
+     -H "apikey: $SUPABASE_ANON_KEY" \
+     -H "Authorization: Bearer $USER_ACCESS_TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Prefer: return=representation" \
+     -d '{"to_number":"919876543210","body":"Hello!",
+          "send_at":"2026-12-23T10:00:00+05:30"}'
+   ```
+   `owner_id` defaults to `auth.uid()`, so it can be omitted with a user
+   JWT. Do not put the service-role key in a phone/browser app.
 
 ## Build locally
 
@@ -51,7 +139,8 @@ cd nodejs-assets/nodejs-project && npm ci --ignore-scripts --omit=dev && rm -rf 
 # APK: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Optional build-time prefill: `SUPABASE_URL` / `SUPABASE_ANON_KEY` env vars
+Optional build-time prefill: `SUPABASE_URL` / `SUPABASE_ANON_KEY` /
+`TURNSTILE_SITE_KEY` / `TURNSTILE_HOSTNAME` env vars
 (see `.env.example`); users can also type them on the login screen.
 
 ## GitHub Actions
@@ -65,6 +154,7 @@ Secrets (Settings → Secrets and variables → Actions):
 | Secret | Purpose |
 |---|---|
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | optional login prefill |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_HOSTNAME` | optional CAPTCHA prefill (site key is public) |
 | `ANDROID_KEYSTORE_BASE64` | release keystore, base64-encoded |
 | `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` | release signing |
 
@@ -93,6 +183,9 @@ if unused".
 
 ## Troubleshooting
 
+- **CAPTCHA rejected / 110200**: hostname in the app must be listed in the
+  Cloudflare Turnstile widget, and the app site key + Supabase secret key
+  must come from the same widget. Refresh CAPTCHA and retry (single-use).
 - **Stuck on Connecting**: check Logs screen; confirm Supabase URL/anon key
   and that `sql/supabase_setup.sql` ran.
 - **QR expired**: tap Connect again for a fresh QR / pairing code.

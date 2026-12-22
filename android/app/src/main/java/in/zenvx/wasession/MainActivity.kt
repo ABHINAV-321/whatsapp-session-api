@@ -27,6 +27,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -74,6 +79,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loginEmailInput: EditText
     private lateinit var loginPasswordInput: EditText
     private lateinit var loginButton: Button
+    private lateinit var signupButton: Button
+    private lateinit var loginTurnstileSiteKeyInput: EditText
+    private lateinit var loginTurnstileHostnameInput: EditText
+    private lateinit var turnstileWebView: WebView
+    private lateinit var turnstileStatusText: TextView
+    @Volatile private var turnstileToken: String = ""
+    private var turnstileLoadedFor: String = ""
 
     // Home views
     private lateinit var heroStateText: TextView
@@ -511,8 +523,39 @@ class MainActivity : AppCompatActivity() {
         )
         card.addView(loginPasswordInput)
 
-        loginButton = Ui.primaryButton(this, "Sign in") { signIn() }
+        card.addView(Ui.label(this, "Turnstile site key (if CAPTCHA is on)"))
+        loginTurnstileSiteKeyInput = Ui.input(this, "0x4AAAA… (public site key, not secret)")
+        loginTurnstileSiteKeyInput.setText(prefs.turnstileSiteKey.ifEmpty { BuildConfig.TURNSTILE_SITE_KEY })
+        card.addView(loginTurnstileSiteKeyInput)
+
+        card.addView(Ui.label(this, "Turnstile hostname"))
+        loginTurnstileHostnameInput = Ui.input(this, "bdap.surf", InputType.TYPE_TEXT_VARIATION_URI)
+        loginTurnstileHostnameInput.setText(
+            prefs.turnstileHostname.ifEmpty { BuildConfig.TURNSTILE_HOSTNAME.ifEmpty { "bdap.surf" } }
+        )
+        card.addView(loginTurnstileHostnameInput)
+        card.addView(
+            Ui.body(
+                this,
+                "Hostname must be listed in the Cloudflare Turnstile widget. " +
+                    "The app uses it only as the WebView origin; it does not load that site. " +
+                    "Leave the site key empty only if Supabase CAPTCHA is off.",
+                12f, Ui.MUTED
+            )
+        )
+
+        turnstileStatusText = Ui.body(this, "", 12f, Ui.MUTED)
+        card.addView(turnstileStatusText)
+        turnstileWebView = buildTurnstileWebView()
+        card.addView(turnstileWebView)
+        card.addView(Ui.secondaryButton(this, "Load / refresh CAPTCHA") { loadTurnstile(force = true) })
+
+        loginButton = Ui.primaryButton(this, "Sign in") { authenticate(signUp = false) }
         card.addView(loginButton)
+        signupButton = Ui.secondaryButton(this, "Create account") { authenticate(signUp = true) }
+        card.addView(signupButton)
+        // Render immediately when a key was saved / baked into the build.
+        loadTurnstile(force = false)
         root.addView(card)
 
         val warning = Ui.card(this)
@@ -533,36 +576,173 @@ class MainActivity : AppCompatActivity() {
         return root
     }
 
-    private fun signIn() {
+    // ---- Cloudflare Turnstile (Supabase CAPTCHA) ------------------------------
+    //
+    // Supabase Auth (GoTrue) raw API expects the token at
+    // gotrue_meta_security.captcha_token (supabase-js options.captchaToken
+    // is transformed into that). Tokens are single-use and expire in
+    // ~5 minutes, so we clear + reset the widget after every attempt.
+    // Refresh-token grants are exempt from CAPTCHA in GoTrue, so the
+    // worker / refreshSessionBlocking() need no token.
+
+    private inner class TurnstileBridge {
+        @JavascriptInterface
+        fun onToken(token: String) {
+            turnstileToken = token
+            ui { turnstileStatusText.text = "CAPTCHA ready ✓" }
+        }
+
+        @JavascriptInterface
+        fun onExpired() {
+            turnstileToken = ""
+            ui { turnstileStatusText.text = "CAPTCHA expired — tap Load / refresh CAPTCHA." }
+        }
+
+        @JavascriptInterface
+        fun onError(code: String) {
+            turnstileToken = ""
+            ui {
+                turnstileStatusText.text =
+                    "CAPTCHA error $code. 110200 = hostname not allowed in the " +
+                        "Turnstile widget; check site key + hostname, then refresh."
+            }
+        }
+    }
+
+    private fun buildTurnstileWebView(): WebView = WebView(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(92)
+        ).apply { setMargins(0, dp(8), 0, 0) }
+        setBackgroundColor(Color.TRANSPARENT)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.loadsImagesAutomatically = true
+        webChromeClient = WebChromeClient()
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?, request: WebResourceRequest?
+            ): Boolean {
+                // Only Cloudflare's challenge may navigate; block everything else.
+                val host = request?.url?.host ?: return true
+                return !(host == "challenges.cloudflare.com" || host.endsWith(".cloudflare.com"))
+            }
+        }
+        addJavascriptInterface(TurnstileBridge(), "AndroidTurnstile")
+        visibility = View.GONE
+    }
+
+    private fun loadTurnstile(force: Boolean) {
+        val siteKey = loginTurnstileSiteKeyInput.text.toString().trim()
+        val hostname = loginTurnstileHostnameInput.text.toString().trim()
+            .lowercase().removePrefix("https://").removePrefix("http://").trimEnd('/')
+        if (siteKey.isEmpty()) {
+            turnstileToken = ""
+            turnstileLoadedFor = ""
+            turnstileWebView.visibility = View.GONE
+            turnstileStatusText.text =
+                "No Turnstile site key — sign-in will be sent without CAPTCHA."
+            return
+        }
+        if (!siteKey.matches(Regex("[A-Za-z0-9_-]{10,128}")) ||
+            !hostname.matches(Regex("[a-z0-9.-]+\\.[a-z]{2,}"))
+        ) {
+            toast("Check the Turnstile site key and hostname (example: bdap.surf).")
+            return
+        }
+        val loadedFor = "$siteKey|$hostname"
+        if (!force && loadedFor == turnstileLoadedFor) return
+        turnstileLoadedFor = loadedFor
+        turnstileToken = ""
+        prefs.turnstileSiteKey = siteKey
+        prefs.turnstileHostname = hostname
+        turnstileWebView.visibility = View.VISIBLE
+        turnstileStatusText.text = "Loading CAPTCHA…"
+        val html = """
+            <!DOCTYPE html><html><head><meta name="viewport"
+              content="width=device-width,initial-scale=1">
+            <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+            <style>body{margin:0;background:transparent;font-family:sans-serif}
+            #w{display:flex;justify-content:center}</style></head>
+            <body><div id="w"></div><script>
+            function renderWidget(){
+              if(!window.turnstile){setTimeout(renderWidget,200);return;}
+              turnstile.render('#w',{sitekey:'$siteKey',theme:'light',
+                callback:function(t){AndroidTurnstile.onToken(t);},
+                'expired-callback':function(){AndroidTurnstile.onExpired();},
+                'error-callback':function(c){AndroidTurnstile.onError(String(c));}});
+            }
+            window.resetTurnstile=function(){if(window.turnstile)turnstile.reset();};
+            renderWidget();
+            </script></body></html>
+        """.trimIndent()
+        // Base URL sets the origin/hostname Turnstile validates against.
+        // No page is fetched from this host; add it in Cloudflare
+        // Turnstile -> widget -> Hostname Management.
+        turnstileWebView.loadDataWithBaseURL(
+            "https://$hostname/", html, "text/html", "UTF-8", null
+        )
+    }
+
+    private fun resetTurnstile() {
+        turnstileToken = ""
+        if (::turnstileWebView.isInitialized && turnstileWebView.visibility == View.VISIBLE) {
+            turnstileWebView.evaluateJavascript("window.resetTurnstile && resetTurnstile();", null)
+            turnstileStatusText.text = "CAPTCHA reset — complete it again for the next attempt."
+        }
+    }
+
+    private fun authenticate(signUp: Boolean) {
         val url = normalizeSupabaseUrl(loginUrlInput.text.toString())
         val anon = loginAnonInput.text.toString().trim()
         val email = loginEmailInput.text.toString().trim()
         val password = loginPasswordInput.text.toString()
+        val siteKey = loginTurnstileSiteKeyInput.text.toString().trim()
         if (url.isEmpty() || anon.isEmpty() || email.isEmpty() || password.isEmpty()) {
             toast("Fill in the Supabase URL, anon key, email and password.")
             return
         }
+        if (siteKey.isNotEmpty() && turnstileToken.isEmpty()) {
+            loadTurnstile(force = false)
+            toast("Complete the CAPTCHA first, then tap again.")
+            return
+        }
+        val captchaToken = turnstileToken
         loginButton.isEnabled = false
-        loginButton.text = "Signing in…"
+        signupButton.isEnabled = false
+        loginButton.text = if (signUp) "Sign in" else "Signing in…"
+        signupButton.text = if (signUp) "Creating account…" else "Create account"
         bg {
-            val result = Http.postJson(
-                "$url/auth/v1/token?grant_type=password",
-                JSONObject().put("email", email).put("password", password),
-                mapOf("apikey" to anon)
-            )
+            val body = JSONObject().put("email", email).put("password", password)
+            if (captchaToken.isNotEmpty()) {
+                body.put(
+                    "gotrue_meta_security",
+                    JSONObject().put("captcha_token", captchaToken)
+                )
+            }
+            val endpoint = if (signUp) "$url/auth/v1/signup"
+                else "$url/auth/v1/token?grant_type=password"
+            val result = Http.postJson(endpoint, body, mapOf("apikey" to anon))
             ui {
                 loginButton.isEnabled = true
+                signupButton.isEnabled = true
                 loginButton.text = "Sign in"
+                signupButton.text = "Create account"
+                resetTurnstile() // single-use token, success or failure
                 val json = result.json()
                 val access = json?.optString("access_token") ?: ""
                 val refresh = json?.optString("refresh_token") ?: ""
                 if (result.ok && access.isNotEmpty()) {
+                    prefs.turnstileSiteKey = siteKey
+                    prefs.turnstileHostname =
+                        loginTurnstileHostnameInput.text.toString().trim().lowercase()
                     prefs.saveSession(url, anon, email, access, refresh)
                     BridgeFiles.writeConfig(this, prefs)
                     BridgeFiles.setBootEnabled(this, prefs.startOnBoot)
                     showScreen(Screen.HOME)
                     startPolling()
                     if (!prefs.onboarded) showOnboarding()
+                } else if (signUp && result.ok) {
+                    toast("Account created. Confirm the email if asked, then sign in.")
                 } else {
                     val message = json?.optString("error_description")
                         ?.ifEmpty { json.optString("msg") }
@@ -571,8 +751,11 @@ class MainActivity : AppCompatActivity() {
                     toast(
                         when {
                             result.code == -1 -> "Could not reach Supabase. Check the URL and your connection."
-                            message.isNotEmpty() -> "Sign-in failed: $message"
-                            else -> "Sign-in failed (HTTP ${result.code}). Check email and password."
+                            message.contains("captcha", ignoreCase = true) ->
+                                "CAPTCHA rejected: $message Check that the site key in the app " +
+                                    "and the secret key in Supabase are from the same Turnstile widget."
+                            message.isNotEmpty() -> "Failed: $message"
+                            else -> "Failed (HTTP ${result.code}). Check email and password."
                         }
                     )
                 }
