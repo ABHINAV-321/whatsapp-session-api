@@ -1,3 +1,3 @@
 #!/bin/sh
-# Shim: real Gradle bootstrap lives at repo root.
-exec "$(dirname "$0")/../gradlew" "$@"
+# Shim: real Gradle bootstrap lives at repo root (invoked via sh, no exec bit needed).
+exec sh "$(dirname "$0")/../gradlew" "$@"
