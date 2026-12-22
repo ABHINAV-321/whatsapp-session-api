@@ -31,6 +31,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -194,6 +196,14 @@ class MainActivity : AppCompatActivity() {
 
         navBar = buildNavBar()
         root.addView(navBar)
+        // Edge-to-edge (targetSdk 35): keep header below status bar and
+        // bottom nav above navigation/gesture bar on every screen.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            header.setPadding(dp(20), bars.top + dp(20), dp(20), dp(8))
+            navBar.setPadding(dp(16), dp(8), dp(16), bars.bottom + dp(16))
+            insets
+        }
         return root
     }
 
