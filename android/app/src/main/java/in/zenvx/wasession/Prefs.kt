@@ -59,6 +59,10 @@ class Prefs(context: Context) {
         get() = prefs.getString(KEY_TURNSTILE_HOSTNAME, "") ?: ""
         set(v) = prefs.edit().putString(KEY_TURNSTILE_HOSTNAME, v.trim().lowercase()).apply()
 
+    var pkceVerifier: String
+        get() = prefs.getString(KEY_PKCE_VERIFIER, "") ?: ""
+        set(v) = prefs.edit().putString(KEY_PKCE_VERIFIER, v).apply()
+
     var userEmail: String
         get() = prefs.getString(KEY_USER_EMAIL, "") ?: ""
         set(v) = prefs.edit().putString(KEY_USER_EMAIL, v.trim()).apply()
@@ -148,6 +152,7 @@ class Prefs(context: Context) {
         private const val KEY_ACCESS_TOKEN = "accessToken"
         private const val KEY_REFRESH_TOKEN = "refreshToken"
         private const val KEY_USER_EMAIL = "userEmail"
+        private const val KEY_PKCE_VERIFIER = "pkceVerifier"
         private const val KEY_TURNSTILE_SITE_KEY = "turnstileSiteKey"
         private const val KEY_TURNSTILE_HOSTNAME = "turnstileHostname"
         private const val KEY_BRIDGE_TOKEN = "bridgeToken"

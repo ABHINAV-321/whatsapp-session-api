@@ -17,15 +17,15 @@ android {
         applicationId = "in.zenvx.wasession"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-        buildConfigField("String", "SUPABASE_URL", quoted(envOrEmpty("SUPABASE_URL")))
-        buildConfigField("String", "SUPABASE_ANON_KEY", quoted(envOrEmpty("SUPABASE_ANON_KEY")))
-        buildConfigField("String", "TURNSTILE_SITE_KEY", quoted(envOrEmpty("TURNSTILE_SITE_KEY")))
-        buildConfigField("String", "TURNSTILE_HOSTNAME", quoted(envOrEmpty("TURNSTILE_HOSTNAME")))
+        buildConfigField("String", "SUPABASE_URL", quoted(envOrEmpty("SUPABASE_URL").ifEmpty { "https://baebcopkarcbysnurnjj.supabase.co" }))
+        buildConfigField("String", "SUPABASE_ANON_KEY", quoted(envOrEmpty("SUPABASE_ANON_KEY").ifEmpty { "sb_publishable_rGShODq2tjrIBsE-OGsqmQ_Qh4t4yg1" }))
+        buildConfigField("String", "TURNSTILE_SITE_KEY", quoted(envOrEmpty("TURNSTILE_SITE_KEY").ifEmpty { "0x4AAAAAAGl9Uf0jCdeGKZeV" }))
+        buildConfigField("String", "TURNSTILE_HOSTNAME", quoted(envOrEmpty("TURNSTILE_HOSTNAME").ifEmpty { "app.bdap.surf" }))
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
@@ -105,7 +105,9 @@ val fetchNodejsMobile = tasks.register<Exec>("fetchNodejsMobile") {
     commandLine("sh", "scripts/fetch-nodejs-mobile.sh")
     onlyIf {
         !file("src/main/jniLibs/arm64-v8a/libnode.so").exists() ||
-            !file("src/main/jniLibs/armeabi-v7a/libnode.so").exists()
+            !file("src/main/jniLibs/armeabi-v7a/libnode.so").exists() ||
+            !file("src/main/jniLibs/arm64-v8a/libc++_shared.so").exists() ||
+            !file("src/main/jniLibs/armeabi-v7a/libc++_shared.so").exists()
     }
 }
 tasks.named("preBuild") { dependsOn(fetchNodejsMobile) }

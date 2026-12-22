@@ -58,40 +58,23 @@ Steps:
    select/insert/update-cancel/delete), `claim_due_messages` and
    `recover_stuck_messages` RPCs (owner-filtered, `FOR UPDATE SKIP LOCKED`),
    and enables Realtime.
-3. Authentication -> create your user (or use **Create account** in the
-   app), and copy Project URL + **anon public key** (Settings -> API).
-   The phone signs in with email/password using the **anon key only** —
-   never ship the service-role key.
-
-## Turnstile CAPTCHA (if Supabase says "disallowed without captcha")
-
-If Auth CAPTCHA protection is enabled, password sign-in/sign-up without a
-token fails with `captcha protection: request disallowed`. The app now
-renders a Cloudflare Turnstile widget on the login screen and sends the
-token as `gotrue_meta_security.captcha_token`. Session **refresh does not
-need CAPTCHA** (GoTrue exempts `grant_type=refresh_token`), so the worker
-keeps running unattended after one successful sign-in.
-
-Setup:
-
-1. Cloudflare dashboard -> **Turnstile -> Add widget**. Mode: Managed.
-   Hostname: add the hostname you will enter in the app (default
-   `bdap.surf`). The app does **not** load that website — it only uses
-   `https://<hostname>/` as the WebView origin, and Turnstile checks the
-   widget is allowed on that hostname (error `110200` = hostname missing).
-   Use a domain you own; adding a root domain also covers subdomains.
-2. Copy the **Site Key** (public) into the app login field
-   "Turnstile site key" (or bake it in with the `TURNSTILE_SITE_KEY` /
-   `TURNSTILE_HOSTNAME` build env / Actions secrets). Never put the
-   secret key in the app or repo.
-3. Supabase dashboard -> Authentication -> **Bot and Abuse Protection**
-   -> Enable CAPTCHA protection -> provider **Cloudflare Turnstile** ->
-   paste the widget **Secret Key** (must be the same widget as the site
-   key) -> Save.
-4. In the app: enter URL, anon key, site key, hostname, email, password;
-   tap **Load / refresh CAPTCHA**, complete it ("CAPTCHA ready"), then
-   **Sign in** (or **Create account**). Tokens are single-use and expire
-   in ~5 minutes; the widget resets after every attempt.
+3. **Google login (only sign-in method; email/password removed).** The app
+   is prefilled with the WA Bridge project URL + publishable key + Turnstile
+   site key (public keys) — no key entry in the app. One-time setup:
+   - Supabase dashboard (project `baebcopkarcbysnurnjj`) -> Authentication ->
+     Providers -> **Google** -> enable. Paste Google OAuth **Client ID +
+     Client Secret** (can reuse bdap's Google client or create a new one in
+     Google Cloud Console -> APIs & Services -> Credentials -> OAuth client
+     ID, type Web application).
+   - In that Google OAuth client, Authorized redirect URIs must include:
+     `https://baebcopkarcbysnurnjj.supabase.co/auth/v1/callback`
+   - Supabase -> Authentication -> URL Configuration -> Redirect URLs: add
+     `wabridge://auth-callback`
+   - Run `sql/supabase_setup.sql` in this project if not done yet.
+   - In the app tap **Continue with Google**; browser opens Google, then
+     returns to the app via `wabridge://auth-callback` (PKCE code exchange).
+     CAPTCHA/Turnstile applies to password flows, not Google OAuth; session
+     refresh needs no CAPTCHA, so the worker runs unattended after sign-in.
 
 ## Pushing scheduled messages
 

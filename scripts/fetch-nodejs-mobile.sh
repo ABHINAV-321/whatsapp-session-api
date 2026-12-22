@@ -16,8 +16,29 @@ echo "${SHA256}  $ZIP" | sha256sum -c -
 rm -rf "$CACHE/extracted"
 mkdir -p "$CACHE/extracted"
 unzip -q -o "$ZIP" -d "$CACHE/extracted"
+# libnode.so DT_NEEDED includes libc++_shared.so — without packaging it the
+# bridge dies silently on load (UnsatisfiedLinkError). Stage it from the NDK.
+NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_HOME:-}" ]; then
+  NDK_DIR="$ANDROID_HOME/ndk/26.1.10909125"
+fi
 for ABI in arm64-v8a armeabi-v7a; do
   mkdir -p "$ROOT/android/app/src/main/jniLibs/$ABI"
   cp "$CACHE/extracted/bin/$ABI/libnode.so" "$ROOT/android/app/src/main/jniLibs/$ABI/libnode.so"
-  echo "staged libnode.so ($ABI)"
+  case "$ABI" in
+    arm64-v8a) TRIPLE="aarch64-linux-android" ;;
+    *) TRIPLE="arm-linux-androideabi" ;;
+  esac
+  STL=""
+  if [ -n "$NDK_DIR" ]; then
+    for CAND in       "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TRIPLE/libc++_shared.so"       "$NDK_DIR/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/lib/$TRIPLE/libc++_shared.so"; do
+      if [ -f "$CAND" ]; then STL="$CAND"; break; fi
+    done
+  fi
+  if [ -z "$STL" ]; then
+    echo "ERROR: libc++_shared.so not found for $ABI (NDK_DIR=$NDK_DIR)" >&2
+    exit 1
+  fi
+  cp "$STL" "$ROOT/android/app/src/main/jniLibs/$ABI/libc++_shared.so"
+  echo "staged libnode.so + libc++_shared.so ($ABI)"
 done

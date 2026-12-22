@@ -26,6 +26,7 @@ object NodeBridge {
 
     init {
         loadError = try {
+            System.loadLibrary("c++_shared")
             System.loadLibrary("node-bridge")
             null
         } catch (t: Throwable) {

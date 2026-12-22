@@ -3,6 +3,9 @@ package `in`.zenvx.wasession
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Plain-file contract shared between processes. This is the ONLY state the
@@ -112,6 +115,26 @@ object BridgeFiles {
         return cfg.optString("supabaseUrl").isNotEmpty() &&
             cfg.optString("accessToken").isNotEmpty()
     }
+
+    fun logFile(context: Context): File = File(bridgeDir(context), "bridge.log")
+
+    @Synchronized
+    fun appendLog(context: Context, message: String) {
+        try {
+            val f = logFile(context)
+            if (f.exists() && f.length() > 512 * 1024) {
+                val tail = f.readText().takeLast(128 * 1024)
+                f.writeText(tail)
+            }
+            val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            f.appendText("[$ts] $message\n")
+        } catch (e: Exception) { /* logging must never crash bridge */ }
+    }
+
+    fun readLog(context: Context): String = try {
+        val f = logFile(context)
+        if (f.exists()) f.readText().takeLast(64 * 1024) else ""
+    } catch (e: Exception) { "" }
 
     fun deleteConfig(context: Context) {
         configFile(context).delete()

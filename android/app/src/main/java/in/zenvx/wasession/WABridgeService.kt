@@ -58,6 +58,7 @@ class WABridgeService : Service() {
         createNotificationChannel()
         // Must be called within ~5s of startForegroundService(), for every
         // action including STOP, or Android kills us with an FGS timeout.
+        BridgeFiles.appendLog(this, "service onCreate")
         startForegroundCompat(buildNotification(statusText))
         acquireWakeLock()
         registerConnectivityCallback()
@@ -72,12 +73,14 @@ class WABridgeService : Service() {
         if (BridgeFiles.isStopFlagSet(this)) {
             // User stopped us; only an explicit Start (which clears the flag)
             // or a boot with start-on-boot enabled should bring us back.
+            BridgeFiles.appendLog(this, "start blocked: stop flag set")
             Log.i(TAG, "Stop flag set, not starting Node")
             stopSelf()
             return START_NOT_STICKY
         }
         if (!BridgeFiles.hasConfig(this)) {
             updateNotification("Sign in in the app to start the bridge")
+            BridgeFiles.appendLog(this, "start blocked: no config/session — sign in first")
             Log.w(TAG, "No config.json / session yet, not starting Node")
             stopSelf()
             return START_NOT_STICKY
@@ -98,12 +101,15 @@ class WABridgeService : Service() {
                 val mainJs = File(projectDir, "main.js")
                 val config = BridgeFiles.configFile(this)
                 updateNotification("Starting WhatsApp bridge…")
+                BridgeFiles.appendLog(this, "extracted worker, starting Node (loadError=${NodeBridge.loadError})")
                 Log.i(TAG, "Starting Node: ${mainJs.absolutePath} ${config.absolutePath}")
                 exitCode = NodeBridge.start(
                     arrayOf("node", mainJs.absolutePath, config.absolutePath)
                 )
+                BridgeFiles.appendLog(this, "Node exited code=$exitCode")
                 Log.w(TAG, "Node exited with code $exitCode")
             } catch (t: Throwable) {
+                BridgeFiles.appendLog(this, "Node thread failed: ${t.javaClass.simpleName}: ${t.message}")
                 Log.e(TAG, "Node thread failed", t)
             }
             onNodeExited(exitCode, SystemClock.elapsedRealtime() - startedAt)
@@ -203,6 +209,7 @@ class WABridgeService : Service() {
         if (current == wanted && File(destDir, "main.js").exists()) {
             return destDir
         }
+        BridgeFiles.appendLog(this, "extracting worker assets $current -> $wanted")
         Log.i(TAG, "Extracting nodejs-project ($current -> $wanted)")
         destDir.deleteRecursively()
         destDir.mkdirs()
