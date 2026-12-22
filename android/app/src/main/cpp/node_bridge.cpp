@@ -8,8 +8,10 @@
 #include <unistd.h>
 #include <vector>
 
-// nodejs-mobile entry point exported by libnode.so.
-extern "C" int node_start(int argc, char *argv[]);
+// digidem nodejs-mobile Node 24 exports node::Start (no node_start wrapper).
+namespace node {
+int Start(int argc, char *argv[]);
+}
 
 namespace {
 // Forward Node stdout/stderr to logcat (tag WA-Bridge-Node). Message bodies
@@ -68,7 +70,7 @@ Java_in_zenvx_wasession_NodeBridge_startNode(JNIEnv *env, jobject /*thiz*/,
     argv.push_back(nullptr);
     __android_log_print(ANDROID_LOG_INFO, "WA-Bridge-Node",
                         "starting embedded Node (%d args)", (int)argc);
-    int rc = node_start((int)argc, argv.data());
+    int rc = node::Start((int)argc, argv.data());
     __android_log_print(ANDROID_LOG_INFO, "WA-Bridge-Node",
                         "embedded Node exited rc=%d", rc);
     return rc;
