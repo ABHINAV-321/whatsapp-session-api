@@ -47,6 +47,7 @@ const MAX_ATTEMPTS = 3;
 const MAX_TEXT_CHARS = 4096;
 const MAX_BODY_BYTES = 64 * 1024;
 const SEND_TIMEOUT_MS = 60_000;
+const RPC_TIMEOUT_MS = 15_000; // recover/claim/row-update must never hang the queue
 // Single-account allowlist. Keep in sync with Prefs.ALLOWED_EMAIL (app)
 // and sql/supabase_setup.sql (RLS/RPC + auth trigger).
 const ALLOWED_EMAIL = 'abhi.technophile@gmail.com';
@@ -90,6 +91,7 @@ const S = {
   processAgain: false,
   lastRecoverAt: 0,
   lastCapLogAt: 0,
+  lastSessionReapplyAt: 0,
   lastSendAt: 0,
   recipientLastSentAt: new Map(), // digits -> ms epoch
   shuttingDown: false,
@@ -329,13 +331,13 @@ function watchConfig() {
 // ---------------------------------------------------------------------------
 
 let supabaseSetupChain = Promise.resolve();
-function ensureSupabase() {
-  const run = supabaseSetupChain.then(() => ensureSupabaseInner());
+function ensureSupabase(forceReapply = false) {
+  const run = supabaseSetupChain.then(() => ensureSupabaseInner(forceReapply));
   supabaseSetupChain = run.catch(() => {});
   return run;
 }
 
-async function ensureSupabaseInner() {
+async function ensureSupabaseInner(forceReapply = false) {
   const cfg = S.config;
   if (!cfg) return;
   const identity = `${cfg.supabaseUrl}|${cfg.supabaseAnonKey}`;
@@ -346,7 +348,7 @@ async function ensureSupabaseInner() {
     // memory on its own; re-applying the file's older tokens on a
     // settings-only rewrite would roll the session backwards.
     const tokens = `${cfg.accessToken}|${cfg.refreshToken}`;
-    if (tokens !== S.lastConfigTokens) {
+    if (tokens !== S.lastConfigTokens || forceReapply) {
       S.lastConfigTokens = tokens;
       if (await applySession(cfg)) {
         subscribeRealtime();
@@ -664,6 +666,12 @@ async function handleConnectionUpdate(sock, update) {
     setLastError(null);
     logger.info('whatsapp: connected');
     triggerProcess('whatsapp connected');
+    // Session-apply can race the socket opening (sessionAllowed still
+    // false on the first cycle); retry shortly after so due rows are
+    // claimed without waiting for the 30s poll.
+    for (const delayMs of [3_000, 10_000]) {
+      setTimeout(() => triggerProcess(`whatsapp connected +${delayMs / 1000}s`), delayMs).unref?.();
+    }
     return;
   }
 
@@ -834,7 +842,11 @@ async function performSend(digits, text) {
 // ---------------------------------------------------------------------------
 
 async function updateRow(id, patch) {
-  const { error } = await S.supabase.from('scheduled_messages').update(patch).eq('id', id);
+  const { error } = await withTimeout(
+    Promise.resolve(S.supabase.from('scheduled_messages').update(patch).eq('id', id)),
+    RPC_TIMEOUT_MS,
+    'row_update_timeout',
+  );
   if (error) throw error;
 }
 
@@ -916,50 +928,104 @@ async function processRow(row) {
 }
 
 async function processOnce(reason) {
-  if (S.shuttingDown) return;
-  if (!S.config || !S.supabase || !S.sessionAllowed) return;
+  logger.info(
+    `queue: check (${reason}) state=${S.state} sessionAllowed=${S.sessionAllowed} ` +
+      `supabase=${Boolean(S.supabase)} config=${Boolean(S.config)}`,
+  );
+  if (S.shuttingDown) {
+    logger.info(`queue: skipped (${reason}), shutting down`);
+    return;
+  }
+  if (!S.config || !S.supabase || !S.sessionAllowed) {
+    logger.info(
+      `queue: skipped (${reason}), ` +
+        (!S.config
+          ? 'no config yet'
+          : !S.supabase
+            ? 'supabase client not ready'
+            : 'supabase session not applied/allowlisted yet'),
+    );
+    // A missed/raced session apply would otherwise pause the queue
+    // silently forever. Re-apply once in a while (cooldown so a
+    // genuinely rejected session does not loop); on success
+    // ensureSupabase triggers a fresh cycle.
+    if (S.config && S.supabase && !S.sessionAllowed) {
+      const now = Date.now();
+      if (now - S.lastSessionReapplyAt > 60_000) {
+        S.lastSessionReapplyAt = now;
+        logger.info('queue: re-applying supabase session');
+        ensureSupabase(true).catch((err) =>
+          logger.warn(`queue: session re-apply failed: ${describeError(err)}`),
+        );
+      }
+    }
+    return;
+  }
   if (S.state !== 'connected' || !S.sock) {
     // Only claim when WhatsApp is connected; rows stay pending otherwise.
-    if (reason !== 'poll') logger.info(`queue: skipped (${reason}), whatsapp not connected`);
+    logger.info(`queue: skipped (${reason}), whatsapp not connected (state=${S.state})`);
     return;
   }
   if (dailyCapReached()) {
-    const now = Date.now();
-    if (now - S.lastCapLogAt > 60 * 60_000) {
-      S.lastCapLogAt = now;
-      logger.info('queue: daily cap reached, leaving messages pending');
-    }
+    logger.info(`queue: skipped (${reason}), daily cap reached, leaving messages pending`);
     return;
   }
 
   if (Date.now() - S.lastRecoverAt > RECOVER_STUCK_EVERY_MS) {
     S.lastRecoverAt = Date.now();
-    const { data, error } = await S.supabase.rpc('recover_stuck_messages', { stuck_minutes: 10 });
-    if (error) {
-      logger.warn(`recover_stuck_messages failed: ${describeError(error)}`);
-    } else if (Number(data) > 0) {
-      logger.info(`queue: recovered ${Number(data)} stuck message(s) to pending`);
-      invalidateCounts();
+    try {
+      // Timeout is load-bearing: a hung RPC would otherwise keep
+      // S.processing true forever and silently kill the queue.
+      const { data, error } = await withTimeout(
+        Promise.resolve(S.supabase.rpc('recover_stuck_messages', { stuck_minutes: 10 })),
+        RPC_TIMEOUT_MS,
+        'recover_stuck_timeout',
+      );
+      if (error) {
+        S.lastRecoverAt = 0; // retry next cycle
+        logger.warn(`queue: recover_stuck_messages failed: ${describeError(error)}`);
+      } else {
+        logger.info(`queue: recover_stuck_messages -> ${Number(data) || 0} recovered`);
+        if (Number(data) > 0) invalidateCounts();
+      }
+    } catch (err) {
+      S.lastRecoverAt = 0; // retry next cycle
+      logger.warn(`queue: recover_stuck_messages error/timeout: ${describeError(err)}`);
     }
   }
 
   const cap = settings().dailyCap;
   const remainingToday = cap > 0 ? cap - (S.counter?.count() ?? 0) : CLAIM_BATCH;
   const batch = Math.max(0, Math.min(CLAIM_BATCH, remainingToday));
-  if (batch === 0) return;
+  if (batch === 0) {
+    logger.info(`queue: skipped (${reason}), daily cap leaves no claim batch`);
+    return;
+  }
 
-  const { data: rows, error } = await S.supabase.rpc('claim_due_messages', {
-    batch,
-    max_age: `${settings().maxAgeHours} hours`,
-  });
-  if (error) {
-    setLastError(`claim failed: ${describeError(error)}`);
-    logger.error(`queue: claim_due_messages failed: ${describeError(error)}`);
+  let rows;
+  try {
+    // Timeout is load-bearing: a hung RPC would otherwise keep
+    // S.processing true forever and silently kill the queue.
+    const result = await withTimeout(
+      Promise.resolve(
+        S.supabase.rpc('claim_due_messages', {
+          batch,
+          max_age: `${settings().maxAgeHours} hours`,
+        }),
+      ),
+      RPC_TIMEOUT_MS,
+      'claim_due_timeout',
+    );
+    if (result.error) throw result.error;
+    rows = result.data;
+  } catch (err) {
+    setLastError(`claim failed: ${describeError(err)}`);
+    logger.error(`queue: claim_due_messages failed/timeout: ${describeError(err)}`);
     return;
   }
   const claimed = Array.isArray(rows) ? rows : [];
+  logger.info(`queue: claim_due_messages -> ${claimed.length} due message(s) (${reason})`);
   if (claimed.length === 0) return;
-  logger.info(`queue: claimed ${claimed.length} due message(s) (${reason})`);
   invalidateCounts();
 
   for (let i = 0; i < claimed.length; i += 1) {
@@ -981,6 +1047,7 @@ function triggerProcess(reason) {
   if (S.shuttingDown) return;
   if (S.processing) {
     S.processAgain = true;
+    logger.info(`queue: trigger (${reason}) queued behind running cycle`);
     return;
   }
   S.processing = true;
@@ -994,6 +1061,7 @@ function triggerProcess(reason) {
         setLastError(`queue worker error: ${describeError(err)}`);
         logger.error(`queue: worker error: ${describeError(err)}`);
       }
+      logger.info(`queue: cycle finished (${nextReason})`);
       nextReason = 'follow-up';
     } while (S.processAgain && !S.shuttingDown);
   })().finally(() => {
