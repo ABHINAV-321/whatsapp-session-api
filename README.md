@@ -122,6 +122,72 @@ paced. Ways to add rows:
    `owner_id` defaults to `auth.uid()`, so it can be omitted with a user
    JWT. Do not put the service-role key in a phone/browser app.
 
+## Backend integration (bdap -> WA Bridge)
+
+A trusted backend can queue messages without the phone user's session and
+without the service-role key, through one RPC: `enqueue_message`. It is the
+**only** function the anon key may execute, and it still requires a
+dedicated API key (only its SHA-256 hash is stored, in `api_keys`, which
+has no API access at all). The queued row is owned by the allowlisted
+account, so the phone worker sends it like any app-scheduled message.
+
+### 1. Create an API key (shown once)
+
+Run the updated `sql/supabase_setup.sql` in the WA Bridge Supabase project
+first (idempotent; adds `api_keys`, `dedupe_key`/`api_key_id` columns and
+the RPC), sign in to the app once with the allowlisted Google account,
+then in the SQL editor:
+
+```sql
+with k as (
+  select 'wab_' || encode(gen_random_bytes(32), 'hex') as plain
+), ins as (
+  insert into public.api_keys (label, key_hash)
+  select 'bdap', encode(sha256(convert_to(k.plain, 'UTF8')), 'hex') from k
+  returning id, label, created_at
+)
+select k.plain as copy_now_shown_once, ins.id, ins.label, ins.created_at
+from k, ins;
+```
+
+Copy `copy_now_shown_once` into the backend's server env immediately — it
+cannot be recovered later, only replaced. (If `gen_random_bytes` is not
+found, use `extensions.gen_random_bytes`.) Revoke/rotate:
+
+```sql
+update public.api_keys set revoked_at = now()
+ where label = 'bdap' and revoked_at is null;   -- then generate a fresh key
+select label, created_at, last_used_at, revoked_at from public.api_keys;
+```
+
+### 2. Enqueue from the backend
+
+```sh
+curl -X POST "$WA_BRIDGE_SUPABASE_URL/rest/v1/rpc/enqueue_message" \
+  -H "apikey: $WA_BRIDGE_ANON_KEY" \
+  -H "Authorization: Bearer $WA_BRIDGE_ANON_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"api_key":"wab_...","to_number":"919876543210",
+       "body":"Hello from bdap","dedupe_key":"bdap-notification:<uuid>"}'
+# -> [{"id":"<uuid>","deduped":false}]
+```
+
+- `to_number`: country code + digits, no `+` (spaces/`-`/`()` tolerated).
+- `send_at` optional (default now; must be within the next 30 days).
+- `dedupe_key`: always send a stable id per logical message. Retrying
+  with the same key returns the existing row with `"deduped":true`
+  instead of queueing a second WhatsApp message.
+- Guards: body 1–1000 chars; rate limits 30/min and 500/day per key,
+  20/day per recipient, max 500 pending+sending rows. Errors are plain
+  Postgres errors (`42501` bad/revoked key, `22023` bad input, `54000`
+  rate limit) — the backend should log and drop, not retry blindly,
+  except that a dedupe-key retry after a timeout is always safe.
+
+bdap wires this up server-side only (`src/lib/wa-bridge.ts`), behind
+`WA_BRIDGE_ENABLED` (default off), and only for users who opted in with
+their WhatsApp number in bdap profile settings. The API key must never
+reach a browser/phone: server env only, never `NEXT_PUBLIC_*`.
+
 ## Build locally
 
 Prerequisites: JDK 17, Android SDK (platform 35, build-tools 35, NDK

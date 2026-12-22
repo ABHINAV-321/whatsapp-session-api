@@ -107,6 +107,65 @@ create index if not exists scheduled_messages_owner_created_idx
 
 comment on table public.scheduled_messages is
   'WA Bridge scheduled WhatsApp messages, one row per message, owned by the scheduling user.';
+-- ---------------------------------------------------------------------------
+-- API keys (server-to-server enqueue, e.g. bdap -> WA Bridge)
+-- ---------------------------------------------------------------------------
+-- A trusted backend (bdap on Vercel) cannot hold the phone user's session
+-- and must never hold the service-role key. Instead it calls the
+-- enqueue_message() RPC below with the public anon key + a dedicated API
+-- key. Only the SHA-256 hash of that key is stored here; the plain key is
+-- shown once at generation time (see README "Backend integration") and
+-- lives only in the backend's server env. Revoke by setting revoked_at.
+--
+-- api_keys has RLS on and NO policies, and no grants to anon/authenticated:
+-- nobody can read hashes or mint keys through the API. Rows are created
+-- only from the SQL editor / a migration (postgres role).
+
+create table if not exists public.api_keys (
+  id           uuid primary key default gen_random_uuid(),
+  label        text not null check (char_length(btrim(label)) between 1 and 80),
+  -- Lowercase hex SHA-256 of the plain key (64 chars). Never the key itself.
+  key_hash     text not null unique check (key_hash ~ '^[0-9a-f]{64}$'),
+  created_at   timestamptz not null default now(),
+  revoked_at   timestamptz,
+  last_used_at timestamptz
+);
+
+alter table public.api_keys enable row level security;
+revoke all on public.api_keys from public, anon, authenticated;
+
+comment on table public.api_keys is
+  'Hashed API keys for enqueue_message(). No API access; manage from SQL editor only.';
+
+-- Columns the API path needs on the queue itself:
+--   dedupe_key  caller-supplied idempotency key (bdap: notification id).
+--               Retrying an enqueue with the same key returns the existing
+--               row instead of queueing a second WhatsApp message.
+--   api_key_id  which key queued the row (audit + per-key rate limits).
+--               Null for rows added in the app / dashboard / SQL.
+alter table public.scheduled_messages
+  add column if not exists dedupe_key text
+    check (dedupe_key is null or char_length(dedupe_key) between 1 and 200),
+  add column if not exists api_key_id uuid;
+
+do $$
+begin
+  alter table public.scheduled_messages
+    add constraint scheduled_messages_api_key_id_fkey
+    foreign key (api_key_id) references public.api_keys (id) on delete set null;
+exception
+  when duplicate_object then null;
+end;
+$$;
+
+create unique index if not exists scheduled_messages_owner_dedupe_idx
+  on public.scheduled_messages (owner_id, dedupe_key)
+  where dedupe_key is not null;
+
+create index if not exists scheduled_messages_api_key_created_idx
+  on public.scheduled_messages (api_key_id, created_at desc)
+  where api_key_id is not null;
+
 
 -- ---------------------------------------------------------------------------
 -- Row Level Security
@@ -198,8 +257,10 @@ begin
      or new.to_number <> old.to_number
      or new.body <> old.body
      or new.send_at <> old.send_at
-     or new.created_at <> old.created_at then
-    raise exception 'scheduled_messages: id, owner_id, to_number, body, send_at and created_at are immutable'
+     or new.created_at <> old.created_at
+     or new.dedupe_key is distinct from old.dedupe_key
+     or new.api_key_id is distinct from old.api_key_id then
+    raise exception 'scheduled_messages: id, owner_id, to_number, body, send_at, created_at, dedupe_key and api_key_id are immutable'
       using errcode = '42501';
   end if;
 
@@ -388,3 +449,151 @@ exception
   when undefined_object then null; -- publication missing (non-Supabase Postgres)
 end;
 $$;
+
+-- ---------------------------------------------------------------------------
+-- RPC: enqueue_message (the ONLY anon-callable function)
+-- ---------------------------------------------------------------------------
+-- Server-to-server enqueue for a trusted backend (bdap). Callable with the
+-- anon key, but useless without a valid, unrevoked API key: the key's
+-- SHA-256 hash must match public.api_keys. The row is owned by the single
+-- allowlisted account (looked up in auth.users by email), so the phone
+-- worker claims it exactly like a message scheduled in the app.
+--
+--   POST {SUPABASE_URL}/rest/v1/rpc/enqueue_message
+--   apikey: <anon key>   Authorization: Bearer <anon key>
+--   {"api_key":"wab_...","to_number":"919876543210","body":"...",
+--    "send_at":"2026-12-23T10:00:00+05:30","dedupe_key":"bdap-notification:<uuid>"}
+--   -> [{"id":"<uuid>","deduped":false}]   (deduped=true on an idempotent retry)
+--
+-- Guards: number must be 8-15 digits (country code, no '+'), body 1-1000
+-- chars, send_at within [now-5min, now+30d], and rate limits per key
+-- (30/min, 500/day), per recipient (20/day) and max 500 pending+sending
+-- rows for the owner. A dedupe retry is answered before rate limits, so a
+-- backend retrying after a timeout never trips them and never double-sends.
+
+create or replace function public.enqueue_message(
+  api_key text,
+  to_number text,
+  body text,
+  send_at timestamptz default now(),
+  dedupe_key text default null
+)
+returns table (id uuid, deduped boolean)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_key      text := coalesce(api_key, '');
+  v_number   text := regexp_replace(coalesce(to_number, ''), '[^0-9]', '', 'g');
+  v_body     text := btrim(coalesce(body, ''));
+  v_send_at  timestamptz := coalesce(send_at, now());
+  v_dedupe   text := nullif(btrim(coalesce(dedupe_key, '')), '');
+  v_key_id   uuid;
+  v_owner    uuid;
+  v_existing uuid;
+  v_new_id   uuid;
+begin
+  -- Authenticate the API key. One generic error for unknown/revoked/short
+  -- keys so callers cannot probe which keys exist.
+  if char_length(v_key) < 20 or char_length(v_key) > 200 then
+    raise exception 'enqueue_message: invalid api key' using errcode = '42501';
+  end if;
+  select k.id into v_key_id
+    from public.api_keys k
+   where k.key_hash = encode(sha256(convert_to(v_key, 'UTF8')), 'hex')
+     and k.revoked_at is null;
+  if v_key_id is null then
+    raise exception 'enqueue_message: invalid api key' using errcode = '42501';
+  end if;
+
+  -- Serialize enqueues per key so the rate-limit counts below are exact
+  -- even when the backend fires several requests at once.
+  perform pg_advisory_xact_lock(hashtext('enqueue_message:' || v_key_id::text));
+
+  -- Validate payload.
+  if coalesce(to_number, '') !~ '^\+?[0-9 ()-]{7,20}$'
+     or v_number !~ '^[1-9][0-9]{7,14}$' then
+    raise exception 'enqueue_message: to_number must be 8-15 digits with country code, no +' using errcode = '22023';
+  end if;
+  if char_length(v_body) < 1 or char_length(v_body) > 1000 then
+    raise exception 'enqueue_message: body must be 1-1000 characters' using errcode = '22023';
+  end if;
+  if v_send_at < now() - interval '5 minutes' or v_send_at > now() + interval '30 days' then
+    raise exception 'enqueue_message: send_at must be within the next 30 days' using errcode = '22023';
+  end if;
+  if v_dedupe is not null and char_length(v_dedupe) > 200 then
+    raise exception 'enqueue_message: dedupe_key too long' using errcode = '22023';
+  end if;
+  -- A send_at a few seconds in the past (clock skew) just means "now".
+  v_send_at := greatest(v_send_at, now());
+
+  -- Owner = the single allowlisted account. It must have signed in once
+  -- (Google login in the app) for the auth.users row to exist.
+  select u.id into v_owner
+    from auth.users u
+   where lower(u.email) = 'abhi.technophile@gmail.com'
+   limit 1;
+  if v_owner is null then
+    raise exception 'enqueue_message: allowlisted account has not signed in yet' using errcode = '42501';
+  end if;
+
+  -- Idempotent retry: same dedupe_key -> hand back the existing row.
+  if v_dedupe is not null then
+    select m.id into v_existing
+      from public.scheduled_messages m
+     where m.owner_id = v_owner and m.dedupe_key = v_dedupe;
+    if v_existing is not null then
+      update public.api_keys set last_used_at = now() where api_keys.id = v_key_id;
+      return query select v_existing, true;
+      return;
+    end if;
+  end if;
+
+  -- Rate limits (anti-spam / runaway-backend backstop; the phone also
+  -- paces sends and has its own daily cap).
+  if (select count(*) from public.scheduled_messages m
+       where m.api_key_id = v_key_id and m.created_at > now() - interval '1 minute') >= 30 then
+    raise exception 'enqueue_message: rate limit (30/minute per key)' using errcode = '54000';
+  end if;
+  if (select count(*) from public.scheduled_messages m
+       where m.api_key_id = v_key_id and m.created_at > now() - interval '1 day') >= 500 then
+    raise exception 'enqueue_message: rate limit (500/day per key)' using errcode = '54000';
+  end if;
+  if (select count(*) from public.scheduled_messages m
+       where m.owner_id = v_owner and m.to_number = v_number
+         and m.created_at > now() - interval '1 day') >= 20 then
+    raise exception 'enqueue_message: rate limit (20/day per recipient)' using errcode = '54000';
+  end if;
+  if (select count(*) from public.scheduled_messages m
+       where m.owner_id = v_owner and m.status in ('pending', 'sending')) >= 500 then
+    raise exception 'enqueue_message: queue full (500 pending)' using errcode = '54000';
+  end if;
+
+  insert into public.scheduled_messages
+    (owner_id, to_number, body, send_at, status, dedupe_key, api_key_id)
+  values
+    (v_owner, v_number, v_body, v_send_at, 'pending', v_dedupe, v_key_id)
+  on conflict (owner_id, dedupe_key) where dedupe_key is not null do nothing
+  returning scheduled_messages.id into v_new_id;
+
+  if v_new_id is null then
+    -- Lost a race with an identical dedupe_key: return the winner's row.
+    select m.id into v_existing
+      from public.scheduled_messages m
+     where m.owner_id = v_owner and m.dedupe_key = v_dedupe;
+    update public.api_keys set last_used_at = now() where api_keys.id = v_key_id;
+    return query select v_existing, true;
+    return;
+  end if;
+
+  update public.api_keys set last_used_at = now() where api_keys.id = v_key_id;
+  return query select v_new_id, false;
+end;
+$$;
+
+-- Anon may execute ONLY this RPC (and still needs a valid API key).
+-- No table access for anon anywhere: scheduled_messages and api_keys
+-- grants above stay revoked.
+revoke execute on function public.enqueue_message(text, text, text, timestamptz, text) from public, authenticated;
+grant execute on function public.enqueue_message(text, text, text, timestamptz, text) to anon;
