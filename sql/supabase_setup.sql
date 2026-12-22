@@ -15,6 +15,65 @@
 create extension if not exists pgcrypto;
 
 -- ---------------------------------------------------------------------------
+-- Single-account allowlist
+-- ---------------------------------------------------------------------------
+-- Only abhi.technophile@gmail.com may use this project/bridge. Keep in
+-- sync with Prefs.ALLOWED_EMAIL (app) and ALLOWED_EMAIL (Node worker).
+-- Layers: (1) auth trigger below rejects creating/updating to any other
+-- email, (2) RLS policies require the JWT email to match, (3) claim /
+-- recover RPCs re-check. Existing non-allowlisted users (created before
+-- this ran) are blocked by (2)+(3); delete them in Authentication ->
+-- Users to fully remove them.
+
+create or replace function public.wa_bridge_email_allowed()
+returns boolean
+language sql
+stable
+set search_path = public
+as $$
+  select lower(coalesce(auth.jwt() ->> 'email', '')) = 'abhi.technophile@gmail.com';
+$$;
+
+revoke execute on function public.wa_bridge_email_allowed() from public, anon;
+grant execute on function public.wa_bridge_email_allowed() to authenticated;
+
+create or replace function public.wa_bridge_reject_disallowed_user()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if lower(coalesce(new.email, '')) <> 'abhi.technophile@gmail.com' then
+    raise exception 'WA Bridge: this account is not allowlisted'
+      using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+-- Trigger on auth.users: creating triggers there needs elevated rights.
+-- In the Supabase SQL editor this normally works; if your role cannot,
+-- the script still completes and layers (2)+(3) above remain enforced —
+-- verify with: select tgname from pg_trigger where tgrelid = 'auth.users'::regclass;
+do $$
+begin
+  drop trigger if exists wa_bridge_allowlist_insert on auth.users;
+  create trigger wa_bridge_allowlist_insert
+    before insert on auth.users
+    for each row
+    execute function public.wa_bridge_reject_disallowed_user();
+  drop trigger if exists wa_bridge_allowlist_update on auth.users;
+  create trigger wa_bridge_allowlist_update
+    before update of email on auth.users
+    for each row
+    execute function public.wa_bridge_reject_disallowed_user();
+exception
+  when insufficient_privilege then
+    raise notice 'WA Bridge: could not create auth.users allowlist trigger (insufficient privilege); RLS/RPC email checks still enforced';
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Table
 -- ---------------------------------------------------------------------------
 
@@ -74,7 +133,7 @@ create policy scheduled_messages_select_own
   on public.scheduled_messages
   for select
   to authenticated
-  using (auth.uid() = owner_id);
+  using (auth.uid() = owner_id and public.wa_bridge_email_allowed());
 
 drop policy if exists scheduled_messages_insert_own on public.scheduled_messages;
 create policy scheduled_messages_insert_own
@@ -83,6 +142,7 @@ create policy scheduled_messages_insert_own
   to authenticated
   with check (
     auth.uid() = owner_id
+    and public.wa_bridge_email_allowed()
     and status = 'pending'
     and attempts = 0
     and sent_at is null
@@ -93,8 +153,8 @@ create policy scheduled_messages_update_own
   on public.scheduled_messages
   for update
   to authenticated
-  using (auth.uid() = owner_id)
-  with check (auth.uid() = owner_id);
+  using (auth.uid() = owner_id and public.wa_bridge_email_allowed())
+  with check (auth.uid() = owner_id and public.wa_bridge_email_allowed());
 
 -- Deleting a row the worker has claimed ('sending') would lose the send
 -- record while the message still goes out, so that one status is excluded.
@@ -103,7 +163,8 @@ create policy scheduled_messages_delete_own
   on public.scheduled_messages
   for delete
   to authenticated
-  using (auth.uid() = owner_id and status <> 'sending');
+  using (auth.uid() = owner_id and status <> 'sending'
+         and public.wa_bridge_email_allowed());
 
 -- Table privileges: RLS above is the real gate; anon gets nothing.
 revoke all on public.scheduled_messages from public, anon;
@@ -225,6 +286,10 @@ begin
     raise exception 'claim_due_messages: authentication required'
       using errcode = '42501';
   end if;
+  if not public.wa_bridge_email_allowed() then
+    raise exception 'claim_due_messages: account not allowlisted'
+      using errcode = '42501';
+  end if;
   if v_max_age <= interval '0 seconds' then
     raise exception 'claim_due_messages: max_age must be positive'
       using errcode = '22023';
@@ -285,6 +350,10 @@ declare
 begin
   if v_uid is null then
     raise exception 'recover_stuck_messages: authentication required'
+      using errcode = '42501';
+  end if;
+  if not public.wa_bridge_email_allowed() then
+    raise exception 'recover_stuck_messages: account not allowlisted'
       using errcode = '42501';
   end if;
 

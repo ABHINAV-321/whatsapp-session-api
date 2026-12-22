@@ -75,6 +75,18 @@ Steps:
      returns to the app via `wabridge://auth-callback` (PKCE code exchange).
      CAPTCHA/Turnstile applies to password flows, not Google OAuth; session
      refresh needs no CAPTCHA, so the worker runs unattended after sign-in.
+4. **Single-account allowlist: only `abhi.technophile@gmail.com` may log
+   in.** Enforced in three places — the app signs out and rejects any
+   other Google account after OAuth (and clears any saved session for
+   another account), the Node worker verifies the session email via
+   Supabase `getUser()` before claiming, and `sql/supabase_setup.sql`
+   adds an auth trigger rejecting other emails plus RLS/RPC JWT-email
+   checks. **Re-run `sql/supabase_setup.sql`** in the WA Bridge project
+   after updating so the SQL layer applies; delete any other existing
+   users under Authentication -> Users (they are blocked by RLS/RPC
+   either way). To change the allowed account later, update
+   `Prefs.ALLOWED_EMAIL`, `ALLOWED_EMAIL` in the worker, and the SQL,
+   then re-run the SQL.
 
 ## Pushing scheduled messages
 

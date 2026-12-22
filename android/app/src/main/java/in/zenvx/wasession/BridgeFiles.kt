@@ -112,8 +112,10 @@ object BridgeFiles {
 
     fun hasConfig(context: Context): Boolean {
         val cfg = readConfig(context) ?: return false
+        val email = cfg.optJSONObject("auth")?.optString("email") ?: ""
         return cfg.optString("supabaseUrl").isNotEmpty() &&
-            cfg.optString("accessToken").isNotEmpty()
+            cfg.optString("accessToken").isNotEmpty() &&
+            Prefs.isAllowedEmail(email)
     }
 
     fun logFile(context: Context): File = File(bridgeDir(context), "bridge.log")

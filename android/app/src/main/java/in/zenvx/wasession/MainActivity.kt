@@ -126,6 +126,15 @@ class MainActivity : AppCompatActivity() {
         setContentView(buildShell())
         handleAuthIntent(intent)
 
+        // A session saved before the allowlist existed (or for another
+        // account) must not reach Home/the worker: drop it locally.
+        if (prefs.accessToken.isNotEmpty() && !prefs.hasAllowedSession) {
+            prefs.clearSession()
+            BridgeFiles.deleteConfig(this)
+            BridgeFiles.setBootEnabled(this, false)
+            BridgeFiles.appendLog(this, "saved session cleared: account not allowlisted")
+        }
+
         if (prefs.hasSession) {
             // Keep the file snapshot fresh for the ":node" process.
             BridgeFiles.writeConfig(this, prefs)
@@ -344,7 +353,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Blocking; call from a background thread only. */
     private fun refreshSessionBlocking(): Boolean {
-        if (prefs.refreshToken.isEmpty()) return false
+        if (prefs.refreshToken.isEmpty() || !prefs.hasAllowedSession) return false
         val result = Http.postJson(
             "${prefs.supabaseUrl}/auth/v1/token?grant_type=refresh_token",
             JSONObject().put("refresh_token", prefs.refreshToken),
@@ -354,6 +363,12 @@ class MainActivity : AppCompatActivity() {
         val access = json.optString("access_token")
         val refresh = json.optString("refresh_token")
         if (!result.ok || access.isEmpty()) return false
+        val refreshedEmail = json.optJSONObject("user")?.optString("email") ?: ""
+        if (refreshedEmail.isNotEmpty() && !Prefs.isAllowedEmail(refreshedEmail)) {
+            prefs.clearSession()
+            BridgeFiles.deleteConfig(this)
+            return false
+        }
         prefs.saveTokens(access, refresh.ifEmpty { prefs.refreshToken })
         BridgeFiles.writeConfig(this, prefs)
         return true
@@ -497,7 +512,7 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val card = Ui.card(this)
         card.addView(Ui.title(this, "Sign in"))
-        card.addView(Ui.body(this, "Sign in with Google. Your WA Bridge project is already configured — no keys to enter. Session is stored encrypted on this phone only.", 13f, Ui.MUTED))
+        card.addView(Ui.body(this, "Sign in with Google. Only ${Prefs.ALLOWED_EMAIL} is allowed. Your WA Bridge project is already configured — no keys to enter. Session is stored encrypted on this phone only.", 13f, Ui.MUTED))
         loginStatusText = Ui.body(this, "", 12f, Ui.MUTED)
         card.addView(loginStatusText)
         loginButton = Ui.primaryButton(this, "Continue with Google") { startGoogleLogin() }
@@ -552,6 +567,27 @@ class MainActivity : AppCompatActivity() {
             if (result.ok && access.isNotEmpty() && email.isEmpty()) {
                 val me = Http.get("${prefs.supabaseUrl}/auth/v1/user", mapOf("apikey" to prefs.anonKey, "Authorization" to "Bearer $access"))
                 email = me.json()?.optString("email") ?: ""
+            }
+            // Allowlist: any other Google account is signed out on the
+            // server too and never saved locally, so it cannot reach
+            // Home, config.json, or the worker. Missing email = reject.
+            if (result.ok && access.isNotEmpty() && !Prefs.isAllowedEmail(email)) {
+                Http.postJson(
+                    "${prefs.supabaseUrl}/auth/v1/logout",
+                    JSONObject(),
+                    mapOf("apikey" to prefs.anonKey, "Authorization" to "Bearer $access")
+                )
+                ui {
+                    prefs.clearSession()
+                    BridgeFiles.deleteConfig(this)
+                    BridgeFiles.setBootEnabled(this, false)
+                    BridgeFiles.appendLog(this, "google login rejected: account not allowlisted")
+                    showScreen(Screen.LOGIN)
+                    loginStatusText.text =
+                        "This Google account is not allowed. Sign in with ${Prefs.ALLOWED_EMAIL}."
+                    toast("Account not allowed")
+                }
+                return@bg
             }
             ui {
                 if (result.ok && access.isNotEmpty()) {

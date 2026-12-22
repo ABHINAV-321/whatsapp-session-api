@@ -65,10 +65,15 @@ class Prefs(context: Context) {
 
     var userEmail: String
         get() = prefs.getString(KEY_USER_EMAIL, "") ?: ""
-        set(v) = prefs.edit().putString(KEY_USER_EMAIL, v.trim()).apply()
+        set(v) = prefs.edit().putString(KEY_USER_EMAIL, v.trim().lowercase()).apply()
+
+    /** True only for the single allowlisted account (see [ALLOWED_EMAIL]). */
+    val hasAllowedSession: Boolean
+        get() = isAllowedEmail(userEmail)
 
     val hasSession: Boolean
-        get() = supabaseUrl.isNotEmpty() && anonKey.isNotEmpty() && accessToken.isNotEmpty()
+        get() = supabaseUrl.isNotEmpty() && anonKey.isNotEmpty() &&
+            accessToken.isNotEmpty() && hasAllowedSession
 
     // ---- Local bridge token (authenticates calls to 127.0.0.1:47831) -------
 
@@ -122,7 +127,7 @@ class Prefs(context: Context) {
         prefs.edit()
             .putString(KEY_SUPABASE_URL, url.trim().trimEnd('/'))
             .putString(KEY_ANON_KEY, anon.trim())
-            .putString(KEY_USER_EMAIL, email.trim())
+            .putString(KEY_USER_EMAIL, email.trim().lowercase())
             .putString(KEY_ACCESS_TOKEN, access)
             .putString(KEY_REFRESH_TOKEN, refresh)
             .apply()
@@ -142,10 +147,23 @@ class Prefs(context: Context) {
             .remove(KEY_ACCESS_TOKEN)
             .remove(KEY_REFRESH_TOKEN)
             .remove(KEY_USER_EMAIL)
+            .remove(KEY_PKCE_VERIFIER)
             .apply()
     }
 
     companion object {
+        /**
+         * Single-account allowlist: only this Google account may use the
+         * bridge. Enforced in the app after OAuth, again in the Node
+         * worker before claiming, and in Supabase via
+         * sql/supabase_setup.sql (RLS/RPC email check + auth trigger).
+         * Keep all three in sync if this ever changes.
+         */
+        const val ALLOWED_EMAIL = "abhi.technophile@gmail.com"
+
+        fun isAllowedEmail(email: String?): Boolean =
+            email?.trim()?.lowercase() == ALLOWED_EMAIL
+
         private const val FILE_NAME = "wa_bridge_secure_prefs"
         private const val KEY_SUPABASE_URL = "supabaseUrl"
         private const val KEY_ANON_KEY = "anonKey"

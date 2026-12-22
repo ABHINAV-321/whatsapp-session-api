@@ -47,6 +47,11 @@ const MAX_ATTEMPTS = 3;
 const MAX_TEXT_CHARS = 4096;
 const MAX_BODY_BYTES = 64 * 1024;
 const SEND_TIMEOUT_MS = 60_000;
+// Single-account allowlist. Keep in sync with Prefs.ALLOWED_EMAIL (app)
+// and sql/supabase_setup.sql (RLS/RPC + auth trigger).
+const ALLOWED_EMAIL = 'abhi.technophile@gmail.com';
+const isAllowedEmail = (email) =>
+  typeof email === 'string' && email.trim().toLowerCase() === ALLOWED_EMAIL;
 
 const configPath = process.argv[2] || null;
 
@@ -74,6 +79,7 @@ const S = {
   reconnectAttempt: 0,
   reconnectTimer: null,
   supabase: null,
+  sessionAllowed: false, // true only after getUser() email allowlist check
   supabaseIdentity: null, // `${url}|${anonKey}` of the current client
   lastConfigTokens: null, // tokens last applied from the config file
   realtimeChannel: null,
@@ -342,10 +348,13 @@ async function ensureSupabaseInner() {
     const tokens = `${cfg.accessToken}|${cfg.refreshToken}`;
     if (tokens !== S.lastConfigTokens) {
       S.lastConfigTokens = tokens;
-      await applySession(cfg);
-      subscribeRealtime();
-      invalidateCounts();
-      triggerProcess('session changed');
+      if (await applySession(cfg)) {
+        subscribeRealtime();
+        invalidateCounts();
+        triggerProcess('session changed');
+      } else {
+        unsubscribeRealtime();
+      }
     }
     return;
   }
@@ -366,34 +375,64 @@ async function ensureSupabaseInner() {
   client.auth.onAuthStateChange((event, session) => {
     if (S.supabase !== client) return;
     if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+      if (!isAllowedEmail(session.user?.email)) {
+        S.sessionAllowed = false;
+        unsubscribeRealtime();
+        setLastError('supabase account not allowlisted; sign in with the allowed account');
+        logger.warn('supabase: refreshed session is not allowlisted, queue paused');
+        client.auth.signOut().catch(() => {});
+        return;
+      }
+      S.sessionAllowed = true;
       // Keep realtime authorized with the fresh token. The refreshed
       // tokens stay in memory only; the config file is Kotlin's to write.
       client.realtime?.setAuth?.(session.access_token)?.catch?.(() => {});
       logger.info('supabase: session token refreshed');
     } else if (event === 'SIGNED_OUT') {
+      S.sessionAllowed = false;
       setLastError('supabase session signed out; sign in again in the app');
       logger.warn('supabase: signed out');
     }
   });
 
-  await applySession(cfg);
-  subscribeRealtime();
-  invalidateCounts();
-  triggerProcess('supabase ready');
+  if (await applySession(cfg)) {
+    subscribeRealtime();
+    invalidateCounts();
+    triggerProcess('supabase ready');
+  }
 }
 
 async function applySession(cfg) {
   if (!S.supabase) return false;
+  S.sessionAllowed = false;
+  // Fast reject from the config snapshot; the getUser() check below is
+  // authoritative (config email could be stale or spoofed locally).
+  if (cfg.userEmail && !isAllowedEmail(cfg.userEmail)) {
+    setLastError('supabase account not allowlisted; sign in with the allowed account');
+    logger.warn('supabase: config account not allowlisted, queue paused');
+    await S.supabase.auth.signOut().catch(() => {});
+    return false;
+  }
   try {
     const { error } = await S.supabase.auth.setSession({
       access_token: cfg.accessToken,
       refresh_token: cfg.refreshToken,
     });
     if (error) throw error;
+    const { data, error: userError } = await S.supabase.auth.getUser();
+    if (userError) throw userError;
+    if (!isAllowedEmail(data?.user?.email)) {
+      setLastError('supabase account not allowlisted; sign in with the allowed account');
+      logger.warn('supabase: session account not allowlisted, queue paused');
+      await S.supabase.auth.signOut().catch(() => {});
+      return false;
+    }
+    S.sessionAllowed = true;
     await S.supabase.realtime?.setAuth?.(cfg.accessToken)?.catch?.(() => {});
     logger.info('supabase: session applied');
     return true;
   } catch (err) {
+    S.sessionAllowed = false;
     setLastError(`supabase session rejected: ${describeError(err)}`);
     logger.warn(`supabase: setSession failed: ${describeError(err)}`);
     return false;
@@ -451,7 +490,7 @@ function invalidateCounts() {
 async function getCounts() {
   const now = Date.now();
   if (now - S.countsCache.at < COUNTS_CACHE_MS) return S.countsCache.value;
-  if (!S.supabase) return S.countsCache.value;
+  if (!S.supabase || !S.sessionAllowed) return S.countsCache.value;
   try {
     const statuses = ['pending', 'sent', 'failed'];
     const results = await Promise.all(
@@ -878,7 +917,7 @@ async function processRow(row) {
 
 async function processOnce(reason) {
   if (S.shuttingDown) return;
-  if (!S.config || !S.supabase) return;
+  if (!S.config || !S.supabase || !S.sessionAllowed) return;
   if (S.state !== 'connected' || !S.sock) {
     // Only claim when WhatsApp is connected; rows stay pending otherwise.
     if (reason !== 'poll') logger.info(`queue: skipped (${reason}), whatsapp not connected`);

@@ -92,6 +92,14 @@ export function parseConfig(rawText) {
   const refreshToken = requireString(raw, 'refreshToken');
   const bridgeToken = requireString(raw, 'bridgeToken');
   const dataDir = requireString(raw, 'dataDir');
+  // Optional in older config files; main.js verifies the real session
+  // email via Supabase getUser() before claiming either way.
+  const userEmail = (
+    requireString(raw, 'userEmail') ||
+    requireString(raw, 'email') ||
+    requireString(raw.auth, 'email') ||
+    ''
+  ).toLowerCase();
 
   const missing = [];
   if (!supabaseUrl) missing.push('supabaseUrl');
@@ -121,6 +129,7 @@ export function parseConfig(rawText) {
       refreshToken,
       bridgeToken,
       dataDir,
+      userEmail,
       settings: sanitizeSettings(raw.settings),
     },
   };
