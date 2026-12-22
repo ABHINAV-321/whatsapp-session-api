@@ -95,3 +95,15 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
 }
+
+// Self-contained libnode fetch so any CI that only runs assembleDebug works
+// (pinned digidem Node 24, SHA-256 verified by the script).
+val fetchNodejsMobile = tasks.register<Exec>("fetchNodejsMobile") {
+    workingDir = rootProject.projectDir
+    commandLine("sh", "scripts/fetch-nodejs-mobile.sh")
+    onlyIf {
+        !file("src/main/jniLibs/arm64-v8a/libnode.so").exists() ||
+            !file("src/main/jniLibs/armeabi-v7a/libnode.so").exists()
+    }
+}
+tasks.named("preBuild") { dependsOn(fetchNodejsMobile) }
