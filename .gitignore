@@ -1,28 +1,24 @@
-## OS
-/.DS_Store
-/Thumbs.db
+# Android / Gradle
+.gradle/
+build/
+android/app/build/
+local.properties
+*.iml
+.idea/
+captures/
 
-### Language/Java
-/.gradle
-/build/
+# Fetched native binaries (scripts/fetch-nodejs-mobile.sh)
+.cache/
+android/app/src/main/jniLibs/*/libnode.so
 
-### Language/Kotlin
-/local.properties
-/.idea/
-/*.iml
+# Node
+node_modules/
+nodejs-assets/nodejs-project/node_modules/
 
-### Node.js
-/node_modules/
+# Secrets / env
+.env
+*.keystore
+*.jks
 
-### Specific to this project
-/gradle-8.4-all.zip
-
-### Debug/Release APKs
-/app/build/outputs/
-
-### Local configuration
-/local/
-
-### PowerShell/Temporary
-/*.ps1
-/*.psmw
+# OS / editor
+.DS_Store

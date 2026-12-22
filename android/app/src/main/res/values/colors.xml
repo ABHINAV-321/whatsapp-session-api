@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- bdap palette. The Kotlin UI (Ui.kt) uses the same values directly;
+     these exist for the theme, manifest and any XML layouts. -->
+<resources>
+    <color name="cream">#FFF8EC</color>
+    <color name="indigo">#2A1F4E</color>
+    <color name="coral">#FF4F7B</color>
+    <color name="card_border">#EFE6D8</color>
+    <color name="track_beige">#F3E9D7</color>
+    <color name="muted">#7A718C</color>
+    <color name="white">#FFFFFF</color>
+</resources>

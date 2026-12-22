@@ -1,14 +1,19 @@
 {
-  "name": "wa-bridge-node",
-  "version": "1.0.0",
-  "private": true,
-  "main": "main.js",
-  "type": "module",
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.0",
-    "@supabase/supabase-js": "^2.45.0",
-    "pino": "^9.4.0",
-    "qrcode-terminal": "^0.12.0",
-    "dotenv": "^16.4.5"
-  }
+    "@supabase/supabase-js": "^2",
+    "@whiskeysockets/baileys": "7.2.4",
+    "pino": "^9"
+  },
+  "description": "WA Bridge phone-as-server worker: Baileys WhatsApp socket + Supabase scheduled-message queue, controlled by the Android app over localhost HTTP.",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "main.js",
+  "name": "wa-bridge-worker",
+  "private": true,
+  "scripts": {
+    "start": "node main.js"
+  },
+  "type": "module",
+  "version": "1.0.0"
 }

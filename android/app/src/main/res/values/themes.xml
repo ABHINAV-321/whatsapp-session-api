@@ -1,34 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="Theme.MaterialComponents.DayNoActionBar">
-        <!-- Primary brand color. -->
-        <item name="colorPrimary">#2A1F4E</item>
-        <item name="colorPrimaryVariant">#2A1F4E</item>
-        <item name="colorOnPrimary">#FFF8EC</item>
-        <!-- Secondary brand color. -->
-        <item name="colorSecondary">#FF4F7B</item>
-        <item name="colorSecondaryVariant">#FF4F7B</item>
-        <item name="colorOnSecondary">#FFFFFF</item>
-        <!-- Background color. -->
-        <item name="android:colorBackground">#FFF8EC</item>
-        <!-- Status bar color. -->
-        <item name="android:statusBarColor">#2A1F4E</item>
+    <!--
+      Pure-Views UI. Parent is MaterialComponents (material dep) so dialogs,
+      switches and buttons get sane defaults; all screens are built in code.
+      Font: platform sans for now (DM Sans is not bundled in this part —
+      see Ui.kt / NOTES.md for how to add res/font/dm_sans later).
+    -->
+    <style name="Theme.WABridge" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/indigo</item>
+        <item name="colorPrimaryVariant">@color/indigo</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorSecondary">@color/coral</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <item name="android:windowBackground">@color/cream</item>
+        <item name="android:statusBarColor">@color/cream</item>
+        <item name="android:navigationBarColor">@color/cream</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans-serif</item>
     </style>
-
-    <style name="Widget.App.Button.Primary" parent="Widget.MaterialComponents.Button">
-        <item name="androidbackgroundTint">#2A1F4E</item>
-        <item name="androidtextColor">#FFF8EC</item>
-        <item name="androidminHeight">48dp</item>
-        <item name="androidmaxHeight">48dp</item>
-        <item name="androidcornerRadius">24dp</item>
-        <item name="androidbottomEdgeColor">#FF4F7B</item>
-        <item name="androidbottomEdgeWidth">2dp</item>
-    </style>
-
-    <style name="Widget.App.Button.Secondary" parent="Widget.MaterialComponents.Button">
-        <item name="androidbackgroundTint">#FF4F7B</item>
-        <item name="androidtextColor">#2A1F4E</item>
-        <item name="androidminHeight">48dp</item>
-        <item name="androidmaxHeight">48dp</item>
-        <item name="androidcornerRadius">24dp</item>
-    </style>
+</resources>

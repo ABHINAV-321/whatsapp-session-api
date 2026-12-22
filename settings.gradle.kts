@@ -5,13 +5,13 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
-
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FOR_ONLY_WITH_PLUGINS)
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
     }
 }
-
-include ":app"
+rootProject.name = "WA Bridge"
+include(":app")
+project(":app").projectDir = file("android/app")

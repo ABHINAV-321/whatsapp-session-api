@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app talks plain HTTP to the embedded Node bridge on 127.0.0.1:47831.
+  Cleartext is allowed ONLY for loopback; everything else (Supabase) must
+  stay HTTPS. The manifest part must reference this via
+  android:networkSecurityConfig="@xml/network_security_config" on
+  <application>. Without it, targetSdk 28+ blocks the localhost calls.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
